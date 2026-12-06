@@ -1,0 +1,41 @@
+[
+  {
+    "job_id": "river",
+    "design": "河岸版样",
+    "layouts": ["甲", "乙"],
+    "positions": ["E", "P", "Q"],
+    "trials": [
+      {"name": "左试", "positions": ["E"], "effects": {
+        "甲": {"reading": "X", "finish_positions": ["P"]},
+        "乙": {"reading": "X", "finish_positions": ["Q"]}
+      }},
+      {"name": "右试", "positions": ["E"], "effects": {
+        "甲": {"reading": "A", "finish_positions": ["P"]},
+        "乙": {"reading": "B", "finish_positions": ["Q"]}
+      }}
+    ]
+  },
+  {
+    "job_id": "blocked",
+    "design": "无余位对照版样",
+    "layouts": ["甲", "乙"],
+    "positions": ["E", "P", "Q"],
+    "trials": [
+      {"name": "左试", "positions": ["E"], "effects": {
+        "甲": {"reading": "X", "finish_positions": ["P"]},
+        "乙": {"reading": "X", "finish_positions": ["Q"]}
+      }}
+    ]
+  },
+  {
+    "job_id": "single",
+    "design": "窗格版样",
+    "layouts": ["甲"],
+    "positions": ["E", "P"],
+    "trials": [
+      {"name": "边试", "positions": ["E"], "effects": {
+        "甲": {"reading": "A", "finish_positions": ["P"]}
+      }}
+    ]
+  }
+]

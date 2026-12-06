@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "kind": "web",
+  "setup": [],
+  "start": ["python3", "-B", "-m", "studio.bench.press_station", "--host", "${POINTWISE_HOST}", "--port", "${POINTWISE_PORT}", "--db", "pointwise-preview.sqlite3", "--seed-papers", "--manifest", "samples/workday.json"],
+  "readiness_path": "/",
+  "verify": ["python3", "-B", "check_project.py"],
+  "demo": ["python3", "-B", "-m", "unittest", "tests.test_flow.TestFlow.test_workday"]
+}
