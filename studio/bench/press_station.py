@@ -6,6 +6,7 @@ from pathlib import Path
 from studio.bench.http_server import WorkshopHTTPServer
 from studio.bench.workshop import Workshop
 from studio.catalog.jobs import decode_definition, register_job
+from studio.press.records import register_shared_paper
 from studio.trial.permits import issue_permit
 from studio.trial.readings import record_reading
 
@@ -29,6 +30,7 @@ def seed_papers(connection):
         job = register_job(connection, decode_definition(json.dumps(definition)))
         permit = issue_permit(connection, job.job_id, '边试')
         record_reading(connection, permit.number, 'A')
+        register_shared_paper(connection, job.job_id)
 
 
 def make_station(db, port, *, role, head_url, seed=False, manifest=None):

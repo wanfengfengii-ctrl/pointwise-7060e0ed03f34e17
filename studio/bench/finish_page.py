@@ -5,7 +5,6 @@ from urllib.parse import urlencode
 from studio.finish.acceptance import finish_trial
 from studio.finish.receipts import Receipt
 from studio.trial.readings import TrialStatus
-from studio.trial.usage import unavailable_positions
 
 
 def render_finish_options(status: TrialStatus, unavailable: frozenset[str] = frozenset()) -> str:
@@ -37,16 +36,21 @@ def submit_finish(connection: sqlite3.Connection, permit_no: int, position: str)
     return finish_trial(connection, permit_no, position)
 
 
-def render_signed_sample(receipt: Receipt) -> str:
+def render_signed_sample(receipt: Receipt, device_no: str | None = None) -> str:
     job = escape(receipt.job_id)
     reading = escape(receipt.reading)
     position = escape(receipt.position)
     link = escape('/review/job?' + urlencode({'job': receipt.job_id}))
+    device_row = ''
+    if device_no is not None:
+        device_row = (
+            f'<dt>设备原号</dt><dd data-device="{escape(device_no)}">{escape(device_no)}</dd>'
+        )
     return (
         f'<section data-stage="signed" data-sample="{receipt.number}" data-job="{job}" '
         f'data-permit="{receipt.permit_no}" data-reading="{reading}" data-position="{position}">'
         f'<h2>已签样 {receipt.number}</h2><dl><dt>工单</dt><dd>{job}</dd>'
         f'<dt>原试条</dt><dd>{receipt.permit_no}</dd><dt>实读</dt><dd>{reading}</dd>'
-        f'<dt>实际补压位</dt><dd>{position}</dd></dl>'
+        f'<dt>实际补压位</dt><dd>{position}</dd>{device_row}</dl>'
         f'<p><a href="{link}">查看签样出处</a></p></section>'
     )

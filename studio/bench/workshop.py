@@ -7,6 +7,7 @@ from studio.catalog.intake import initialize_jobs
 from studio.catalog.jobs import Job, install_job_schema
 from studio.finish.impressions import install_impression_schema
 from studio.finish.receipts import install_receipt_schema
+from studio.press.records import install_press_schema
 from studio.review.collection import install_collection_schema
 from studio.trial.permits import install_permit_schema
 from studio.trial.readings import install_reading_schema
@@ -40,6 +41,7 @@ class Workshop:
             install_impression_schema(connection)
             install_receipt_schema(connection)
             install_collection_schema(connection)
+            install_press_schema(connection)
             if manifest is None:
                 return ()
             return initialize_jobs(connection, manifest)

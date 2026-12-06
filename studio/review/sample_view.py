@@ -3,6 +3,7 @@ from html import escape
 from urllib.parse import urlencode
 
 from studio.finish.receipts import Receipt
+from studio.press.records import receipt_device_no
 from studio.review.inbox import ReviewEntry, get_review_entry, list_review_entries
 from studio.review.origins import SampleOrigins, get_sample_origins
 
@@ -57,13 +58,18 @@ def render_review_inbox(connection: sqlite3.Connection) -> str:
     )
 
 
-def _sample_section(origins: SampleOrigins, stage: str) -> str:
+def _sample_section(connection: sqlite3.Connection, origins: SampleOrigins, stage: str) -> str:
     receipt = origins.receipt
     job = escape(receipt.job_id)
     reading = escape(receipt.reading)
     position = escape(receipt.position)
     choice = escape(origins.trial_choice)
     trial_positions = escape('、'.join(origins.trial_positions))
+    device_no = receipt_device_no(connection, receipt.number)
+    device_row = (
+        f'<dt>设备原号</dt><dd data-device="{escape(device_no)}">{escape(device_no)}</dd>'
+        if device_no is not None else ''
+    )
     verb = '复领该样' if stage == 'collected' else '领取该样'
     return (
         f'<section data-stage="{stage}" data-sample="{receipt.number}" data-job="{job}" '
@@ -72,7 +78,7 @@ def _sample_section(origins: SampleOrigins, stage: str) -> str:
         f'<h2>样号 {receipt.number}</h2><p>{_STAGE_LABELS[stage]}</p>'
         f'<dl><dt>工单</dt><dd>{job}</dd><dt>原试条</dt><dd>{receipt.permit_no} · {choice}</dd>'
         f'<dt>实耗试压位</dt><dd>{trial_positions}</dd><dt>实读</dt><dd>{reading}</dd>'
-        f'<dt>实际补压位</dt><dd>{position}</dd></dl>'
+        f'<dt>实际补压位</dt><dd>{position}</dd>{device_row}</dl>'
         '<form method="post" action="/collect">'
         f'<input type="hidden" name="sample" value="{receipt.number}">'
         f'<button>{verb}</button></form></section>'
@@ -83,7 +89,7 @@ def render_job_review(connection: sqlite3.Connection, job_id: str) -> str:
     entry = get_review_entry(connection, job_id)
     title = f'<h1>复核 {escape(entry.job.job_id)} · {escape(entry.job.design)}</h1>'
     if entry.receipt is not None:
-        return title + _sample_section(get_sample_origins(connection, entry.receipt.number), entry.stage)
+        return title + _sample_section(connection, get_sample_origins(connection, entry.receipt.number), entry.stage)
 
     detail = ''
     if entry.trial is not None:
@@ -97,4 +103,4 @@ def render_job_review(connection: sqlite3.Connection, job_id: str) -> str:
 
 
 def render_collected_sample(connection: sqlite3.Connection, receipt: Receipt) -> str:
-    return '<h1>签样领取</h1>' + _sample_section(get_sample_origins(connection, receipt.number), 'collected')
+    return '<h1>签样领取</h1>' + _sample_section(connection, get_sample_origins(connection, receipt.number), 'collected')

@@ -15,10 +15,28 @@ from studio.bench.workshop import Workshop
 from studio.catalog.jobs import JobDefinitionConflict, JobNotFound, decode_definition, register_job
 from studio.finish.positions import FinishPositionError
 from studio.finish.receipts import SampleNotFound
+from studio.press.acceptance import EvidenceMissing
+from studio.press.head_client import HeadClient, HeadFault, HeadRejected
+from studio.press.markers import MarkerError
+from studio.press.pages import (
+    render_center_press,
+    render_station_press,
+    submit_center_evidence,
+    submit_shared_finish,
+    submit_slot_claim,
+)
+from studio.press.records import DeviceUnavailable, PressConflict, get_evidence, receipt_device_no
+from studio.press.service import (
+    call_press,
+    guard_slot,
+    reconcile_press,
+    stage_preparation,
+    stage_preservation,
+)
 from studio.review.collection import collect_sample
 from studio.review.sample_view import render_collected_sample, render_job_review, render_review_inbox
 from studio.trial.eligibility import TrialIneligible
-from studio.trial.permits import PermitNotFound
+from studio.trial.permits import PermitNotFound, get_permit
 from studio.trial.readings import ReadingError, TrialStatus, get_trial_status
 from studio.trial.usage import PositionUnavailable
 
@@ -61,7 +79,7 @@ li {{ margin: .55rem 0; }}
 section {{ margin: 1.1rem 0; }}
 dd {{ margin: 0 0 .55rem 0; }}
 [role=alert] {{ border-left: .3rem solid #9b432d; padding: .4rem .8rem; background: #f5e9dd; }}
-</style></head><body><nav><a href="/">师傅工作台</a><a href="/review">助教复核</a></nav>
+</style></head><body><nav><a href="/">师傅工作台</a><a href="/review">助教复核</a><a href="/press">压头办理台</a></nav>
 <main>{fragment}</main></body></html>'''
     return status, 'text/html; charset=utf-8', body
 
@@ -114,6 +132,14 @@ class WorkshopHandler(BaseHTTPRequestHandler):
             reply = self._error(path, 404, str(error))
         except (TrialIneligible, JobDefinitionConflict, PositionUnavailable) as error:
             reply = self._error(path, 409, str(error))
+        except PressConflict as error:
+            reply = self._error(path, 409, str(error))
+        except EvidenceMissing as error:
+            reply = self._error(path, 202, str(error))
+        except (DeviceUnavailable, HeadFault, HeadRejected) as error:
+            reply = self._error(path, 502, str(error))
+        except MarkerError as error:
+            reply = self._error(path, 400, str(error))
         self._send(*reply)
 
     def _error(self, path: str, status: int, message: str) -> tuple[int, str, str]:
@@ -140,6 +166,15 @@ class WorkshopHandler(BaseHTTPRequestHandler):
         if path == '/review/job':
             fields = _fields(query, 'job')
             return _html('工单复核', self.workshop.read(render_job_review, fields['job']))
+        if path == '/press':
+            _fields(query)
+            role = self.server.station_role
+            if role == 'center':
+                return _html('中心点收', self.workshop.read(render_center_press))
+            return _html(
+                '压头办理',
+                self.workshop.read(render_station_press, role, self.server.head_url),
+            )
         raise RequestError(404, '找不到此页面。')
 
     def _body(self, content_type: str) -> str:
@@ -190,15 +225,141 @@ class WorkshopHandler(BaseHTTPRequestHandler):
         if path == '/finish':
             fields = self._form('permit', 'position')
             number = _number(fields['permit'])
+            shared_outcome = self.workshop.write(self._finish_shared, number, fields['position'])
+            if shared_outcome is not None:
+                receipt, device_no = shared_outcome
+                return _html('签样', render_signed_sample(receipt, device_no=device_no))
             try:
                 receipt = self.workshop.write(submit_finish, number, fields['position'])
             except (FinishPositionError, PositionUnavailable) as error:
                 return self._resume_after_rejection(number, str(error))
             return _html('签样', render_signed_sample(receipt))
+        if path == '/press':
+            if self.server.station_role == 'center':
+                raise RequestError(404, '中心不直接实压，请在点收台办理。')
+            encoded = self._body('application/x-www-form-urlencoded')
+            try:
+                parsed = parse_qs(encoded, keep_blank_values=True, strict_parsing=True,
+                                  errors='strict', max_num_fields=16)
+            except ValueError as error:
+                raise RequestError(400, '请求参数格式有误。') from error
+            if any(len(values) != 1 for values in parsed.values()):
+                raise RequestError(400, '请求参数重复。')
+            single = {key: values[0] for key, values in parsed.items()}
+            if single.keys() == {'target', 'op'}:
+                parts = single['target'].split('|')
+                if len(parts) != 3:
+                    raise RequestError(400, '报办须给出原纸、原条和实位。')
+                job_id, permit_text, position = (part.strip() for part in parts)
+                op_no = single['op']
+            elif single.keys() == {'paper', 'permit', 'position', 'op'}:
+                job_id = single['paper'].strip()
+                permit_text = single['permit'].strip()
+                position = single['position'].strip()
+                op_no = single['op']
+            else:
+                raise RequestError(400, '报办须含原条号、纸位和操作号。')
+            self._validate_op_no(op_no)
+            if not job_id or not position or job_id != job_id.strip() or position != position.strip():
+                raise RequestError(400, '原纸号或实位无效。')
+            permit_no = _number(permit_text)
+            owned = self.workshop.read(get_permit, permit_no)
+            if owned.job_id != job_id:
+                raise RequestError(409, '原条号不属于所报原纸，禁止串纸办理。')
+            fragment = self._run_station_press(permit_no, position, op_no)
+            return _html('实压办理', fragment)
+        if path == '/press/reconcile':
+            if self.server.station_role == 'center':
+                raise RequestError(404, '中心没有工位待核备办。')
+            op_no = self._form('op')['op']
+            self._validate_op_no(op_no)
+            fragment = self.workshop.write(self._station_reconcile, op_no)
+            return _html('接续保全', fragment)
+        if path == '/press/claim':
+            if self.server.station_role == 'center':
+                raise RequestError(404, '槽位保全只在工位办理。')
+            fields = self._form('device_no', 'marker')
+            device_no = fields['device_no'].strip()
+            if not device_no:
+                raise RequestError(400, '设备原号不能为空。')
+            evidence = self.workshop.write(submit_slot_claim, device_no, fields['marker'])
+            return _html('接续保全', self._press_result_html(evidence))
+        if path == '/evidence':
+            if self.server.station_role != 'center':
+                raise RequestError(404, '原据点收只在中心办理。')
+            fields = self._form('device_no', 'marker')
+            device_no, marker = fields['device_no'].strip(), fields['marker']
+            if not device_no:
+                raise RequestError(400, '设备原号不能为空。')
+            evidence = self.workshop.write(submit_center_evidence, device_no, marker)
+            fragment = (
+                '<h1>原据已点收</h1>'
+                f'<p data-evidence data-job="{escape(evidence.job_id)}" '
+                f'data-permit="{evidence.permit_no}" data-position="{escape(evidence.position)}" '
+                f'data-device="{escape(evidence.device_no)}">原纸 {escape(evidence.job_id)} · '
+                f'原条 {evidence.permit_no} · 实位 {escape(evidence.position)} · '
+                f'设备原号 {escape(evidence.device_no)}</p><p><a href="/press">返回点收台</a></p>'
+            )
+            return _html('点收完成', fragment)
         if path == '/collect':
             number = _number(self._form('sample')['sample'])
             return _html('签样领取', self.workshop.write(self._collect, number))
         raise RequestError(404, '找不到此办理入口。')
+
+    @staticmethod
+    def _finish_shared(connection: sqlite3.Connection, permit_no: int, position: str):
+        receipt = submit_shared_finish(connection, permit_no, position)
+        if receipt is None:
+            return None
+        return receipt, receipt_device_no(connection, receipt.number)
+
+    @staticmethod
+    def _validate_op_no(op_no: str) -> None:
+        if not op_no or not op_no.isprintable() or op_no != op_no.strip():
+            raise RequestError(400, '操作号须为非空可打印字符串，首尾不能含空白。')
+        if len(op_no.encode('utf-8')) > 256:
+            raise RequestError(400, '操作号过长。')
+
+    def _run_station_press(self, permit_no: int, position: str, op_no: str) -> str:
+        head = HeadClient(self.server.head_url)
+        desk = self.server.station_role
+
+        # 第一段事务：备办落库（只备办不算实压），提交后即使失答也能接续。
+        operation, permit = self.workshop.write(self._prepare, permit_no, position, op_no)
+        existing = self.workshop.read(get_evidence, permit_no)
+        if existing is not None:
+            # 同号同参的已有实绩只复领，不再次接通压头。
+            return self._press_result_html(existing)
+
+        # 压头调用在事务之外：失败不影响已提交的备办。
+        self.workshop.write(lambda connection: guard_slot(connection, head, desk))
+        receipt = call_press(head, desk, permit, position)
+
+        # 第二段事务：原据归属校验通过才持久保全。
+        evidence = self.workshop.write(stage_preservation, operation, permit, receipt)
+        return self._press_result_html(evidence)
+
+    @staticmethod
+    def _prepare(connection: sqlite3.Connection, permit_no: int, position: str, op_no: str):
+        permit = get_permit(connection, permit_no)
+        operation = stage_preparation(connection, op_no, permit, position)
+        return operation, permit
+
+    def _station_reconcile(self, connection: sqlite3.Connection, op_no: str) -> str:
+        head = HeadClient(self.server.head_url)
+        evidence = reconcile_press(connection, head, self.server.station_role, op_no)
+        return self._press_result_html(evidence)
+
+    @staticmethod
+    def _press_result_html(evidence) -> str:
+        return (
+            '<h1>原据已保全</h1>'
+            f'<p data-evidence data-job="{escape(evidence.job_id)}" data-permit="{evidence.permit_no}" '
+            f'data-position="{escape(evidence.position)}" data-device="{escape(evidence.device_no)}">'
+            f'原纸 {escape(evidence.job_id)} · 原条 {evidence.permit_no} · '
+            f'实位 {escape(evidence.position)} · 设备原号 {escape(evidence.device_no)}</p>'
+            '<p><a href="/press">返回压头办理台</a></p>'
+        )
 
     @staticmethod
     def _issue(connection: sqlite3.Connection, job_id: str, choice: str) -> str:
@@ -239,6 +400,9 @@ class WorkshopHandler(BaseHTTPRequestHandler):
 class WorkshopHTTPServer(ThreadingHTTPServer):
     def __init__(self, workshop: Workshop, port: int):
         self.workshop = workshop
+        self.station_role = 'ordinary'
+        self.head_url = ''
+        self.shared_papers: dict[str, str] = {}
         super().__init__(('127.0.0.1', port), WorkshopHandler)
 
 
